@@ -1,0 +1,96 @@
+diff --git a/verl/workers/rollout/utils.py b/verl/workers/rollout/utils.py
+index 06a1daef..e278a7ac 100644
+--- a/verl/workers/rollout/utils.py
++++ b/verl/workers/rollout/utils.py
+@@ -90,6 +90,69 @@ async def ensure_async_iterator(iterable):
+             yield item
+ 
+ 
++def _merge_qwen3vl_video_segments(prompt_ids, video_token_id, vision_start_id, vision_end_id, image_token_id):
++    """Collapse a Qwen3-VL video's multi timestamp-segments into ONE placeholder.
++
++    Qwen3-VL renders a single video as several timestamp-separated segments::
++
++        <t1><|vision_start|>pad...pad<|vision_end|><t2><|vision_start|>pad...pad<|vision_end|>...
++
++    vLLM's prompt replacement expects exactly ONE ``<|vision_start|><|video_pad|><|vision_end|>``
++    per video (it replaces one placeholder per row of ``video_grid_thw`` and re-expands the
++    timestamps itself). If we forward the multi-segment layout, vLLM only replaces the first
++    segment and leaves the rest verbatim, so the segment count no longer matches
++    ``video_grid_thw`` and ``get_rope_index`` walks off the end of the grid (IndexError).
++
++    This merges each video's whole ``<vision_start>...<vision_end>`` segment group (segments
++    joined only by timestamp text tokens) back into a single ``<VS><VP><VE>``.
++    """
++    ids = list(prompt_ids)
++    n = len(ids)
++    out = []
++    i = 0
++    while i < n:
++        if ids[i] == vision_start_id:
++            # Does this <vision_start>...<vision_end> segment contain a video pad?
++            j = i + 1
++            has_pad = False
++            while j < n and ids[j] != vision_end_id:
++                if ids[j] == video_token_id:
++                    has_pad = True
++                j += 1
++            if has_pad and j < n:
++                seg_end = j  # index of this segment's <vision_end>
++                k = j + 1
++                # Greedily absorb following "<timestamp text><vision_start>...pad...<vision_end>"
++                while True:
++                    p = k
++                    # skip inter-segment timestamp text tokens
++                    while p < n and ids[p] not in (
++                        vision_start_id,
++                        video_token_id,
++                        vision_end_id,
++                        image_token_id,
++                    ):
++                        p += 1
++                    if p < n and ids[p] == vision_start_id and (p - k) <= 12:
++                        q = p + 1
++                        hp = False
++                        while q < n and ids[q] != vision_end_id:
++                            if ids[q] == video_token_id:
++                                hp = True
++                            q += 1
++                        if hp and q < n:
++                            seg_end = q
++                            k = q + 1
++                            continue
++                    break
++                out.extend([vision_start_id, video_token_id, vision_end_id])
++                i = seg_end + 1
++                continue
++        out.append(ids[i])
++        i += 1
++    return out
++
++
+ def qwen2_5_vl_dedup_image_tokens(prompt_ids: list[int], processor):
+     """Deduplicate consecutive image tokens in prompt_ids for Qwen2.5-VL, since vLLM will replicate the
+     <|image_pad|> and <|video_pad|> token by image_data.
+@@ -105,6 +168,21 @@ def qwen2_5_vl_dedup_image_tokens(prompt_ids: list[int], processor):
+         and hasattr(processor, "image_processor")
+         and "Qwen2VLImageProcessor" in processor.image_processor.__class__.__name__
+     ):
++        # Qwen3-VL renders one video as multiple timestamp-separated <VS>...<VE> segments.
++        # vLLM expects a single placeholder per video, so merge the segments first; otherwise
++        # only the first is replaced and get_rope_index walks off video_grid_thw (IndexError).
++        is_qwen3_vl = "Qwen3VL" in processor.__class__.__name__ or "Qwen3VLVideoProcessor" in getattr(
++            getattr(processor, "video_processor", None), "__class__", type(None)
++        ).__name__
++        if is_qwen3_vl:
++            prompt_ids = _merge_qwen3vl_video_segments(
++                prompt_ids,
++                processor.video_token_id,
++                processor.tokenizer.convert_tokens_to_ids("<|vision_start|>"),
++                processor.tokenizer.convert_tokens_to_ids("<|vision_end|>"),
++                processor.image_token_id,
++            )
++
+         prompt_ids = np.array(prompt_ids)
+         mask = np.ones(len(prompt_ids), dtype=bool)
+         is_value = (prompt_ids == processor.image_token_id) | (prompt_ids == processor.video_token_id)

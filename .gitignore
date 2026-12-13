@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+.env
+
+# Training artifacts
+saves/
+outputs/
+ckpts/
+logs/
+reward_logs/
+wandb/
+swanlab/
+runs/
+*.log
+*.jsonl.tmp
+
+# Local overrides
+*.local.yaml
+*.local.yml
+.env.local

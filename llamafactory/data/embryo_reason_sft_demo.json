@@ -1,0 +1,40 @@
+[
+  {
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a clinical embryology assistant. You watch time-lapse videos of cultured embryos and predict the pregnancy outcome of the transferred embryo."
+      },
+      {
+        "role": "user",
+        "content": "<video>This is a time-lapse video of a single cultured embryo. Predict the pregnancy outcome. Answer 阳性 (positive) or 阴性 (negative)."
+      },
+      {
+        "role": "assistant",
+        "content": "<think>The sequence shows regular cleavage divisions with a stable blastomere count and no obvious fragmentation. Timing of the first divisions falls in the expected window, and the embryo reaches a compact morula by the end of the clip. These features are consistent with a positive outcome.</think>\n<answer>阳性</answer>"
+      }
+    ],
+    "videos": [
+      "mllm_demo_data/1.mp4"
+    ]
+  },
+  {
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a clinical embryology assistant. You watch time-lapse videos of cultured embryos and predict the pregnancy outcome of the transferred embryo."
+      },
+      {
+        "role": "user",
+        "content": "<video>This is a time-lapse video of a single cultured embryo. Predict the pregnancy outcome. Answer 阳性 (positive) or 阴性 (negative)."
+      },
+      {
+        "role": "assistant",
+        "content": "<think>The clip shows uneven cleavage and a persistent two-cell stage before the next division, with visible fragmentation. Development stalls instead of compacting, which is a poor morphological sign. I therefore expect a negative outcome.</think>\n<answer>阴性</answer>"
+      }
+    ],
+    "videos": [
+      "mllm_demo_data/1.mp4"
+    ]
+  }
+]

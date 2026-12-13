@@ -1,0 +1,672 @@
+diff --git a/src/llamafactory/data/mm_plugin.py b/src/llamafactory/data/mm_plugin.py
+index 5cf0cca8..ea94a30d 100644
+--- a/src/llamafactory/data/mm_plugin.py
++++ b/src/llamafactory/data/mm_plugin.py
+@@ -2379,7 +2379,6 @@ class Qwen3VLPlugin(Qwen2VLPlugin):
+ 
+             image_grid_thw = mm_inputs.get("image_grid_thw", [])
+             video_grid_thw = mm_inputs.get("video_grid_thw", [])
+-            num_frames = video_grid_thw[0][0] if len(video_grid_thw) > 0 else 0  # hard code for now
+             video_metadata = mm_inputs.get("video_metadata", [])
+ 
+         else:
+@@ -2403,7 +2402,8 @@ class Qwen3VLPlugin(Qwen2VLPlugin):
+ 
+             while VIDEO_PLACEHOLDER in content:
+                 if self.expand_mm_tokens:
+-                    metadata = video_metadata[idx]
++                    metadata = video_metadata[num_video_tokens]
++                    num_frames = int(video_grid_thw[num_video_tokens][0])
+                     timestamps = processor._calculate_timestamps(
+                         metadata.frames_indices,
+                         metadata.fps,
+diff --git a/src/llamafactory/hparams/finetuning_args.py b/src/llamafactory/hparams/finetuning_args.py
+index b2547c51..6474c962 100644
+--- a/src/llamafactory/hparams/finetuning_args.py
++++ b/src/llamafactory/hparams/finetuning_args.py
+@@ -13,6 +13,7 @@
+ # limitations under the License.
+ 
+ from dataclasses import asdict, dataclass, field
++from math import isfinite
+ from typing import Any, Literal
+ 
+ 
+@@ -524,6 +525,22 @@ class FinetuningArguments(
+         default=1.0,
+         metadata={"help": "The alpha parameter for EAFT loss to control the power of adaptive weight."},
+     )
++    teaching_forcing: bool = field(
++        default=False,
++        metadata={
++            "help": "Use standard teacher forcing with mean thinking CE + answer_weight * mean answer CE per example. "
++            "For single-turn train_v11 <think>...</think><answer>...</answer> data."
++        },
++    )
++    answer_weight: float = field(
++        default=1.0,
++        metadata={
++            "help": "Multiplicative loss weight applied to the answer span (tokens after the last </think>) in SFT. "
++            "Set >1 (e.g. 5) to focus optimization on the answer label instead of the reasoning text; "
++            "Without teaching_forcing, 1.0 = standard cross-entropy (identical behavior, same scale). "
++            "With teaching_forcing, this multiplies the per-example mean answer CE after span normalization."
++        },
++    )
+     freeze_vision_tower: bool = field(
+         default=True,
+         metadata={"help": "Whether ot not to freeze the vision tower in MLLM training."},
+@@ -573,6 +590,14 @@ class FinetuningArguments(
+         self.apollo_target: list[str] = split_arg(self.apollo_target)
+         self.use_ref_model = self.stage == "dpo" and self.pref_loss not in ["orpo", "simpo"]
+ 
++        if self.teaching_forcing:
++            if self.stage != "sft":
++                raise ValueError("`teaching_forcing` is only supported for SFT.")
++            if self.use_dft_loss or self.use_eaft_loss or self.use_asft_loss:
++                raise ValueError("`teaching_forcing` cannot be combined with DFT, EAFT or ASFT loss.")
++            if not isfinite(self.answer_weight) or self.answer_weight < 0:
++                raise ValueError("`answer_weight` must be finite and nonnegative with `teaching_forcing`.")
++
+         assert self.finetuning_type in ["lora", "oft", "freeze", "full"], "Invalid fine-tuning method."
+         assert self.ref_model_quantization_bit in [None, 8, 4], "We only accept 4-bit or 8-bit quantization."
+         assert self.reward_model_quantization_bit in [None, 8, 4], "We only accept 4-bit or 8-bit quantization."
+diff --git a/src/llamafactory/hparams/parser.py b/src/llamafactory/hparams/parser.py
+index 7c8e3b3f..48dd44c0 100644
+--- a/src/llamafactory/hparams/parser.py
++++ b/src/llamafactory/hparams/parser.py
+@@ -313,6 +313,16 @@ def get_train_args(args: dict[str, Any] | list[str] | None = None) -> _TRAIN_CLS
+         _set_transformers_logging()
+ 
+     # Check arguments
++    if finetuning_args.teaching_forcing:
++        if data_args.packing or data_args.neat_packing or data_args.train_on_prompt:
++            raise ValueError("`teaching_forcing` requires unpacked single-turn data and `train_on_prompt: false`.")
++        if data_args.enable_thinking is False or not data_args.ignore_pad_token_for_loss:
++            raise ValueError("`teaching_forcing` requires thinking labels and `ignore_pad_token_for_loss: true`.")
++        if training_args.label_smoothing_factor != 0:
++            raise ValueError("`teaching_forcing` requires `label_smoothing_factor: 0`.")
++        if finetuning_args.use_mca or finetuning_args.use_hyper_parallel or model_args.use_kt:
++            raise ValueError("`teaching_forcing` is only implemented in the standard SFT Trainer.")
++
+     if finetuning_args.stage != "sft":
+         if training_args.predict_with_generate:
+             raise ValueError("`predict_with_generate` cannot be set as True except SFT.")
+diff --git a/src/llamafactory/train/sft/trainer.py b/src/llamafactory/train/sft/trainer.py
+index 993cba83..d92c3e32 100644
+--- a/src/llamafactory/train/sft/trainer.py
++++ b/src/llamafactory/train/sft/trainer.py
+@@ -124,6 +124,35 @@ class CustomSeq2SeqTrainer(Seq2SeqTrainer):
+                 asft_alpha=finetuning_args.asft_alpha,
+             )
+ 
++        # answer 段加权 CE：不与 dft/eaft/asft 叠加（三者都会占用 compute_loss_func）
++        if (
++            not finetuning_args.teaching_forcing
++            and self.compute_loss_func is None
++            and finetuning_args.answer_weight != 1.0
++        ):
++            from ..trainer_utils import answer_weighted_loss_func
++
++            # </think> 为单 token(151668)；tokenize 确认，取不到则安全降级(全 1.0)
++            think_ids = self.processing_class("</think>", add_special_tokens=False).input_ids
++            think_end_id = think_ids[0] if len(think_ids) == 1 else None
++            self.compute_loss_func = partial(
++                answer_weighted_loss_func,
++                answer_weight=finetuning_args.answer_weight,
++                think_end_id=think_end_id,
++            )
++
++        if finetuning_args.teaching_forcing:
++            if self.compute_loss_func is not None or self.label_smoother is not None:
++                raise ValueError("`teaching_forcing` cannot be combined with another custom loss or label smoothing.")
++            think_ids = self.processing_class.encode("</think>", add_special_tokens=False)
++            if len(think_ids) != 1 or think_ids[0] == self.processing_class.unk_token_id:
++                raise ValueError("`teaching_forcing` requires a tokenizer with a single </think> token (Qwen3-VL).")
++            self._teaching_think_end_id = think_ids[0]
++            self._teaching_answer_end_ids = self.processing_class.encode("</answer>", add_special_tokens=False)
++            # The custom loss is a mean over examples, not a sum divided by the
++            # accumulation window's token count. Let Trainer scale accumulation.
++            self.model_accepts_loss_kwargs = False
++
+         if training_args.fp8 and hasattr(self, "accelerator"):  # verify FP8 status after trainer initialization
+             verify_fp8_status(self.accelerator, training_args)
+ 
+@@ -149,6 +178,8 @@ class CustomSeq2SeqTrainer(Seq2SeqTrainer):
+ 
+     @override
+     def compute_loss(self, model, inputs, *args, **kwargs):
++        if self.finetuning_args.teaching_forcing:
++            return self._compute_teaching_forcing_loss(model, inputs, *args, **kwargs)
+         if self.finetuning_args.use_asft_loss:
+             with torch.no_grad():
+                 ref_outputs = self.ref_model(
+@@ -161,6 +192,25 @@ class CustomSeq2SeqTrainer(Seq2SeqTrainer):
+         else:
+             return super().compute_loss(model, inputs, *args, **kwargs)
+ 
++    def _compute_teaching_forcing_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
++        from .teaching_forcing import teaching_forcing_loss
++
++        # SFT input_ids already contain the ground-truth thinking and answer.
++        # Causal attention gives answer predictions the GT thinking prefix in
++        # this same forward pass. Keep all multimodal inputs and positions intact.
++        model_inputs = dict(inputs)
++        labels = model_inputs.pop("labels")
++        model_inputs.pop("num_items_in_batch", None)
++        outputs = model(**model_inputs)
++        loss = teaching_forcing_loss(
++            outputs["logits"],
++            labels,
++            self._teaching_think_end_id,
++            self._teaching_answer_end_ids,
++            answer_weight=self.finetuning_args.answer_weight,
++        )
++        return (loss, outputs) if return_outputs else loss
++
+     @override
+     def prediction_step(
+         self,
+diff --git a/src/llamafactory/train/trainer_utils.py b/src/llamafactory/train/trainer_utils.py
+index a0e898e3..23886885 100644
+--- a/src/llamafactory/train/trainer_utils.py
++++ b/src/llamafactory/train/trainer_utils.py
+@@ -845,6 +845,67 @@ def nested_detach(
+         return tensors
+ 
+ 
++def answer_weighted_loss_func(
++    outputs,
++    labels: "torch.Tensor",
++    num_items_in_batch: Optional["torch.Tensor"] = None,
++    answer_weight: float = 5.0,
++    think_end_id: Optional[int] = None,
++    ignore_index: int = IGNORE_INDEX,
++) -> "torch.Tensor":
++    r"""SFT 交叉熵，对 `<answer>` 段（`</think>` 之后的所有目标 token）乘以 `answer_weight`。
++
++    背景：FET v3 样本的 assistant = <think>…推理…</think>\n<answer>阳性|阴性</answer>，
++    think 段占输出 token 的 ~95%，标准 CE 会把绝大部分梯度花在"写推理"上，
++    而真正要优化的答案标签（10~15 token）占比极小。
++    本函数让答案段每个 token 的 loss 权重为 answer_weight，think 段保持 1.0，
++    归一化分母不变（仍按 num_items_in_batch / 有效 token 数），
++    因此 answer_weight=1.0 时结果与标准 CE 完全一致，loss 尺度不随权重漂移。
++
++    通过 HF Trainer 的 compute_loss_func 机制接入：
++    HF 会在 compute_loss 里自动 pop labels 并调用本函数(outputs, labels, num_items_in_batch=...)。
++
++    若一行 labels 中找不到 </think>（例如 think 被截断、或数据没有 think 标记），
++    该行退化为全 1.0 权重，安全降级。
++    """
++    logits = outputs.get("logits")
++    if logits is None:
++        return outputs.get("loss", torch.tensor(0.0))
++
++    logits = logits.float()
++    vocab_size = logits.size(-1)
++    labels = torch.nn.functional.pad(labels, (0, 1), value=ignore_index)
++    shift_labels = labels[..., 1:].contiguous()
++    logits = logits.view(-1, vocab_size)
++    shift_labels_flat = shift_labels.view(-1)
++
++    per_token_loss = torch.nn.functional.cross_entropy(
++        logits, shift_labels_flat, ignore_index=ignore_index, reduction="none"
++    ).view(shift_labels.size())
++
++    # ── answer span 权重：</think> 之后（含其后的 \n、<answer> 标签与答案 token）权重 = answer_weight
++    weights = torch.ones_like(per_token_loss)
++    if think_end_id is not None and answer_weight != 1.0:
++        for row in range(shift_labels.size(0)):
++            idxs = torch.nonzero(shift_labels[row] == think_end_id, as_tuple=False)
++            if idxs.numel():
++                weights[row, idxs[-1].item() + 1 :] = answer_weight
++
++    weighted_losses = per_token_loss * weights
++    valid_mask = shift_labels != ignore_index
++    if not valid_mask.any():
++        return torch.tensor(0.0, device=logits.device, dtype=logits.dtype)
++
++    total_loss = weighted_losses[valid_mask].sum()
++    if num_items_in_batch is not None:
++        if torch.is_tensor(num_items_in_batch):
++            num_items_in_batch = num_items_in_batch.to(total_loss.device)
++        loss = total_loss / num_items_in_batch
++    else:
++        loss = total_loss / valid_mask.sum().clamp(min=1)
++    return loss
++
++
+ def get_swanlab_callback(finetuning_args: "FinetuningArguments") -> "TrainerCallback":
+     r"""Get the callback for logging to SwanLab."""
+     import swanlab  # type: ignore
+diff --git a/src/llamafactory/train/sft/teaching_forcing.py b/src/llamafactory/train/sft/teaching_forcing.py
+new file mode 100644
+index 00000000..ed06a81c
+--- /dev/null
++++ b/src/llamafactory/train/sft/teaching_forcing.py
+@@ -0,0 +1,69 @@
++# Copyright 2025 the LlamaFactory team.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++import torch
++import torch.nn.functional as F
++
++from ...extras.constants import IGNORE_INDEX
++
++
++def teaching_forcing_loss(
++    logits: torch.Tensor,
++    labels: torch.Tensor,
++    think_end_id: int,
++    answer_end_ids: list[int],
++    answer_weight: float = 1.0,
++) -> torch.Tensor:
++    """Average each example's mean thinking CE + answer_weight * mean answer CE.
++
++    Thinking includes </think>. Answer includes everything after </think>,
++    including whitespace, answer tags and the assistant EOS. Prompt and padding
++    labels must be IGNORE_INDEX. Only complete, single-turn train_v11 targets are
++    supported; malformed/truncated targets raise instead of changing objectives.
++    """
++    labels = labels.to(logits.device)
++    targets = labels[:, 1:]
++    valid = targets.ne(IGNORE_INDEX)
++    ends = targets.eq(think_end_id)
++    if not torch.all(ends.sum(-1) == 1):
++        raise ValueError(
++            "`teaching_forcing` requires exactly one supervised </think> per example; check cutoff_len/data."
++        )
++
++    # The closing thinking token itself belongs to thinking, not answer.
++    answer_mask = valid & (ends.cumsum(-1) - ends.long()).gt(0)
++    think_mask = valid & ~answer_mask
++    if not torch.all(think_mask.any(-1) & answer_mask.any(-1)):
++        raise ValueError("`teaching_forcing` requires nonempty thinking and answer spans; check cutoff_len.")
++
++    # Detect an answer truncated after </think> as well as a truncated thinking.
++    width = len(answer_end_ids)
++    if width == 0 or targets.size(-1) < width:
++        raise ValueError("`teaching_forcing` requires a complete </answer> tag; check cutoff_len.")
++    closing = targets.new_tensor(answer_end_ids)
++    matches = targets.unfold(-1, width, 1).eq(closing).all(-1)
++    matches &= answer_mask.unfold(-1, width, 1).all(-1)
++    if not torch.all(matches.sum(-1) == 1):
++        raise ValueError(
++            "`teaching_forcing` requires exactly one complete </answer> after </think>; check cutoff_len/data."
++        )
++
++    # Cast only supervised logits to fp32 (video/prompt tokens can be very long).
++    token_losses = F.cross_entropy(logits[:, :-1][valid].float(), targets[valid], reduction="none")
++    row_ids = torch.arange(targets.size(0), device=targets.device)[:, None].expand_as(targets)[valid]
++    think_tokens = think_mask[valid]
++    answer_tokens = answer_mask[valid]
++    think_sums = token_losses.new_zeros(targets.size(0)).scatter_add(0, row_ids, token_losses * think_tokens)
++    answer_sums = token_losses.new_zeros(targets.size(0)).scatter_add(0, row_ids, token_losses * answer_tokens)
++    return (think_sums / think_mask.sum(-1) + answer_weight * answer_sums / answer_mask.sum(-1)).mean()
+diff --git a/tests/train/test_teaching_forcing.py b/tests/train/test_teaching_forcing.py
+new file mode 100644
+index 00000000..4999e90f
+--- /dev/null
++++ b/tests/train/test_teaching_forcing.py
+@@ -0,0 +1,178 @@
++"""CPU-only tests; no checkpoint downloads or video decoding required."""
++
++import copy
++import tempfile
++import unittest
++from unittest.mock import patch
++
++import torch
++import torch.nn.functional as F
++from tokenizers import Tokenizer
++from tokenizers.models import WordLevel
++from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast, Seq2SeqTrainer
++
++from llamafactory.hparams import FinetuningArguments, TrainingArguments
++from llamafactory.train.sft.teaching_forcing import teaching_forcing_loss
++from llamafactory.train.sft.trainer import CustomSeq2SeqTrainer
++
++
++class TeachingForcingTest(unittest.TestCase):
++    def setUp(self):
++        torch.manual_seed(42)
++        torch.set_num_threads(1)
++        self.labels = torch.tensor([[-100, -100, 3, 4, 5, 6, 7, 8], [-100, 3, 5, 6, 7, 8, -100, -100]])
++        self.logits = torch.randn(2, 8, 10, requires_grad=True)
++
++    def test_loss_and_gradient_match_separate_span_ce(self):
++        for weight in [0.0, 0.5, 1.0, 3.0, 100.0]:
++            with self.subTest(answer_weight=weight):
++                actual = teaching_forcing_loss(self.logits, self.labels, 5, [7, 8], answer_weight=weight)
++                reference = (
++                    F.cross_entropy(self.logits[0, 1:4], self.labels[0, 2:5])
++                    + weight * F.cross_entropy(self.logits[0, 4:7], self.labels[0, 5:8])
++                    + F.cross_entropy(self.logits[1, 0:2], self.labels[1, 1:3])
++                    + weight * F.cross_entropy(self.logits[1, 2:5], self.labels[1, 3:6])
++                ) / 2
++                torch.testing.assert_close(actual, reference)
++                gradient = torch.autograd.grad(actual, self.logits, retain_graph=True)[0]
++                torch.testing.assert_close(gradient, torch.autograd.grad(reference, self.logits)[0])
++                assert gradient[0, 0].abs().sum().item() == 0
++                assert gradient[1, 5:].abs().sum().item() == 0
++                if weight == 0:
++                    assert gradient[0, 4:7].abs().sum().item() == 0
++                    assert gradient[0, 1:4].abs().sum().item() > 0
++
++    def test_equal_example_weight_for_different_lengths(self):
++        batch = teaching_forcing_loss(self.logits, self.labels, 5, [7, 8])
++        separate = [teaching_forcing_loss(x[None], y[None], 5, [7, 8]) for x, y in zip(self.logits, self.labels)]
++        torch.testing.assert_close(batch, torch.stack(separate).mean())
++
++    def test_left_padding_and_prompt_markers_are_ignored(self):
++        padded_logits = F.pad(self.logits, (0, 0, 3, 0))
++        padded_labels = F.pad(self.labels, (3, 0), value=-100)
++        torch.testing.assert_close(
++            teaching_forcing_loss(padded_logits, padded_labels, 5, [7, 8]),
++            teaching_forcing_loss(self.logits, self.labels, 5, [7, 8]),
++        )
++
++    def test_rejects_missing_duplicate_or_truncated_spans(self):
++        for row in [[-100, 3, 4, 6, 7, 8], [-100, 3, 5, 5, 7, 8], [-100, 3, 5], [-100, 3, 5, 6, 7]]:
++            with self.subTest(row=row), self.assertRaises(ValueError):
++                teaching_forcing_loss(torch.zeros(1, len(row), 10), torch.tensor([row]), 5, [7, 8])
++
++    def test_opt_in_and_conflicting_arguments(self):
++        assert not FinetuningArguments().teaching_forcing
++        assert FinetuningArguments(answer_weight=100).answer_weight == 100
++        assert FinetuningArguments(teaching_forcing=True, answer_weight=100).answer_weight == 100
++        for kwargs in [
++            {"stage": "pt"},
++            {"answer_weight": -1.0},
++            {"answer_weight": float("nan")},
++            {"answer_weight": float("inf")},
++            {"use_dft_loss": True},
++            {"use_eaft_loss": True},
++            {"use_asft_loss": True},
++        ]:
++            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
++                FinetuningArguments(teaching_forcing=True, **kwargs)
++
++    def make_trainer(self, output_dir, enabled=True, batch_size=1, accumulation=1, answer_weight=1.0):
++        tokenizer = PreTrainedTokenizerFast(
++            tokenizer_object=Tokenizer(
++                WordLevel({"<pad>": 0, "<unk>": 1, "</think>": 5, "</answer>": 8}, unk_token="<unk>")
++            ),
++            pad_token="<pad>",
++            unk_token="<unk>",
++        )
++        model = LlamaForCausalLM(
++            LlamaConfig(
++                vocab_size=10,
++                hidden_size=16,
++                intermediate_size=24,
++                num_hidden_layers=1,
++                num_attention_heads=2,
++                num_key_value_heads=2,
++                attention_dropout=0.0,
++            )
++        )
++        args = TrainingArguments(
++            output_dir=output_dir,
++            use_cpu=True,
++            report_to="none",
++            disable_tqdm=True,
++            per_device_train_batch_size=batch_size,
++            gradient_accumulation_steps=accumulation,
++            max_steps=1,
++            save_strategy="no",
++            learning_rate=0.1,
++            optim="sgd",
++            lr_scheduler_type="constant",
++            max_grad_norm=0.0,
++        )
++        return CustomSeq2SeqTrainer(
++            model=model,
++            args=args,
++            tokenizer=tokenizer,
++            processor=None,
++            finetuning_args=FinetuningArguments(
++                teaching_forcing=enabled,
++                answer_weight=answer_weight,
++                disable_shuffling=True,
++            ),
++        )
++
++    def batch(self):
++        ids = self.labels.masked_fill(self.labels == -100, 0)
++        # A prompt occurrence must not affect the supervised thinking boundary.
++        ids[0, 0] = 5
++        return {"input_ids": ids, "labels": self.labels.clone(), "attention_mask": ids.ne(0).long()}
++
++    def test_trainer_preserves_gt_inputs_and_return_outputs(self):
++        with tempfile.TemporaryDirectory() as directory:
++            trainer = self.make_trainer(directory, answer_weight=3.0)
++            inputs = self.batch()
++            original = {key: value.clone() for key, value in inputs.items()}
++            with patch.object(trainer.model, "forward", wraps=trainer.model.forward) as forward:
++                loss, outputs = trainer.compute_loss(
++                    trainer.model, inputs, return_outputs=True, num_items_in_batch=9999
++                )
++            assert forward.call_count == 1
++            assert "labels" not in forward.call_args.kwargs
++            torch.testing.assert_close(forward.call_args.kwargs["input_ids"], original["input_ids"])
++            for key in inputs:
++                torch.testing.assert_close(inputs[key], original[key])
++            torch.testing.assert_close(
++                loss, teaching_forcing_loss(outputs.logits, inputs["labels"], 5, [8], answer_weight=3.0)
++            )
++            assert not trainer.model_accepts_loss_kwargs
++            assert trainer.compute_loss_func is None
++            loss.backward()
++            assert trainer.model.model.embed_tokens.weight.grad.abs().sum().item() > 0
++
++    def test_disabled_uses_existing_loss_paths(self):
++        with tempfile.TemporaryDirectory() as directory:
++            for weight in [1.0, 100.0]:
++                trainer = self.make_trainer(directory, enabled=False, answer_weight=weight)
++                inputs = self.batch()
++                expected = Seq2SeqTrainer.compute_loss(trainer, trainer.model, copy.deepcopy(inputs))
++                actual = trainer.compute_loss(trainer.model, copy.deepcopy(inputs))
++                torch.testing.assert_close(actual, expected)
++
++    def test_gradient_accumulation_matches_full_batch_update(self):
++        with tempfile.TemporaryDirectory() as directory:
++            full = self.make_trainer(directory, batch_size=2, answer_weight=3.0)
++            accumulated = self.make_trainer(directory, accumulation=2, answer_weight=3.0)
++            accumulated.model.load_state_dict(full.model.state_dict())
++            batch = self.batch()
++            dataset = [{key: value[i] for key, value in batch.items()} for i in range(2)]
++            for trainer in [full, accumulated]:
++                trainer.train_dataset = dataset
++                trainer.train()
++            for name, parameter in full.model.named_parameters():
++                torch.testing.assert_close(
++                    parameter, dict(accumulated.model.named_parameters())[name], atol=1e-6, rtol=1e-5
++                )
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/scripts/audit_teaching_forcing_loss.py b/scripts/audit_teaching_forcing_loss.py
+new file mode 100644
+index 00000000..3c180c4e
+--- /dev/null
++++ b/scripts/audit_teaching_forcing_loss.py
+@@ -0,0 +1,167 @@
++"""Audit real SFT logits, backward scaling and distributed logs in an isolated run.
++
++Launch with torchrun and the four-GPU teaching-forcing smoke YAML. This script
++only replaces the Trainer inside this process; normal training is unaffected.
++"""
++
++import json
++import os
++from pathlib import Path
++
++import torch
++import torch.distributed as dist
++
++from llamafactory.train.sft import workflow
++from llamafactory.train.sft.trainer import CustomSeq2SeqTrainer
++from llamafactory.train.tuner import run_exp
++
++
++class AuditedTrainer(CustomSeq2SeqTrainer):
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        self.audit_pending = []
++        self.audit_steps = []
++        assert self.finetuning_args.teaching_forcing
++        assert not self.model_accepts_loss_kwargs and self.compute_loss_func is None
++
++    def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
++        loss, outputs = super().compute_loss(model, inputs, return_outputs=True, num_items_in_batch=num_items_in_batch)
++        logits = outputs.logits
++        labels = inputs["labels"]
++        assert labels.shape[0] == 1, "This audit uses one example per rank/microbatch."
++        accumulation = self.current_gradient_accumulation_steps
++        weight = self.finetuning_args.answer_weight
++        positions = labels[0].ne(-100).nonzero().flatten()
++        ids = labels[0, positions]
++        assert torch.equal(inputs["input_ids"][0, positions], ids), "Inputs are not ground-truth teacher forcing."
++        assert positions[0].item() > 1
++        assert torch.equal(positions[1:] - positions[:-1], torch.ones_like(positions[1:])), "Noncontiguous target."
++        target_text = self.processing_class.decode(ids.tolist(), skip_special_tokens=False)
++        assert target_text.startswith("<think>")
++        assert target_text.count("</think>") == 1 and target_text.count("</answer>") == 1
++        closing_id = self.processing_class.encode("</think>", add_special_tokens=False)[0]
++        boundary = ids.tolist().index(closing_id) + 1
++        think_count, answer_count = boundary, len(ids) - boundary
++        assert think_count > 1 and answer_count > 0
++
++        # Independent reference: gather the causal predictor of each target and
++        # evaluate logsumexp(z) - z[target], without CE, production masks or scatter.
++        with torch.no_grad():
++            nll_parts = []
++            for offset in range(0, len(ids), 64):
++                targets = ids[offset : offset + 64]
++                z = logits[0, positions[offset : offset + 64] - 1].float()
++                nll = torch.logsumexp(z, dim=-1) - z.gather(-1, targets[:, None]).squeeze(-1)
++                nll_parts.append(nll.double())
++            nll = torch.cat(nll_parts)
++            think_ce = nll[:boundary].mean().item()
++            answer_ce = nll[boundary:].mean().item()
++            reference = think_ce + weight * answer_ce
++            actual = loss.item()
++            assert abs(actual - reference) < 3e-5, (actual, reference)
++
++            # Analytic dL/dlogit at both sides of </think>, and at sequence ends.
++            selected = sorted({0, boundary - 1, boundary, len(ids) - 1})
++            grad_positions, grad_vocab, grad_reference = [], [], []
++            for index in selected:
++                prediction_position = positions[index].item() - 1
++                target = ids[index].item()
++                probs = logits[0, prediction_position].float().softmax(-1)
++                competitor = probs.argmax().item()
++                if competitor == target:
++                    competitor = (target + 1) % probs.numel()
++                coefficient = (1 / think_count if index < boundary else weight / answer_count) / accumulation
++                for token in [target, competitor]:
++                    grad_positions.append(prediction_position)
++                    grad_vocab.append(token)
++                    grad_reference.append(coefficient * (probs[token].item() - int(token == target)))
++            # A prompt-only predictor and the final unused logit must have zero gradient.
++            grad_positions.extend([positions[0].item() - 2, logits.shape[1] - 1])
++            grad_vocab.extend([closing_id, closing_id])
++            grad_reference.extend([0.0, 0.0])
++            expected_grad = torch.tensor(grad_reference, device=logits.device, dtype=logits.dtype).float()
++
++        record = {
++            "rank": dist.get_rank(),
++            "step": self.state.global_step + 1,
++            "thinking_tokens": think_count,
++            "answer_tokens": answer_count,
++            "thinking_ce": think_ce,
++            "answer_ce": answer_ce,
++            "reference_loss": reference,
++            "actual_loss": actual,
++            "loss_abs_error": abs(actual - reference),
++            "expected_backward_scale": 1 / accumulation,
++        }
++
++        def check_loss_scale(gradient):
++            actual_scale = gradient.item()
++            assert abs(actual_scale - 1 / accumulation) < 1e-6, actual_scale
++            record["actual_backward_scale"] = actual_scale
++            return gradient
++
++        def check_logit_gradient(gradient):
++            actual_grad = gradient[0, grad_positions, grad_vocab].float()
++            # BF16 gradient rounding is expected; a missing/double GAS division
++            # would differ by a factor of two and fail this tolerance.
++            torch.testing.assert_close(actual_grad, expected_grad, rtol=0.015, atol=1e-6)
++            record["max_sampled_gradient_abs_error"] = (actual_grad - expected_grad).abs().max().item()
++            record["gradient_checked"] = True
++            return gradient
++
++        loss.register_hook(check_loss_scale)
++        logits.register_hook(check_logit_gradient)
++        self.audit_pending.append(record)
++        return (loss, outputs) if return_outputs else loss
++
++    def log(self, logs, start_time=None):
++        if "loss" in logs:
++            gathered = [None] * dist.get_world_size()
++            dist.all_gather_object(gathered, self.audit_pending)
++            records = [record for rank_records in gathered for record in rank_records]
++            assert len(records) == dist.get_world_size() * self.current_gradient_accumulation_steps
++            assert all(record.get("gradient_checked") for record in records)
++            assert all("actual_backward_scale" in record for record in records)
++            think_mean = sum(record["thinking_ce"] for record in records) / len(records)
++            answer_mean = sum(record["answer_ce"] for record in records) / len(records)
++            expected = think_mean + self.finetuning_args.answer_weight * answer_mean
++            assert abs(logs["loss"] - expected) < 3e-5, (logs["loss"], expected)
++            result = {
++                "step": self.state.global_step,
++                "thinking_ce": think_mean,
++                "answer_ce": answer_mean,
++                "answer_weight": self.finetuning_args.answer_weight,
++                "reference_global_loss": expected,
++                "trainer_logged_loss": logs["loss"],
++                "logged_loss_abs_error": abs(logs["loss"] - expected),
++                "samples": records,
++            }
++            previous_path = os.environ.get("AUDIT_PREVIOUS_STATE")
++            if previous_path:
++                previous = json.loads(Path(previous_path).read_text())
++                previous_log = next(x for x in previous["log_history"] if x.get("step") == self.state.global_step)
++                result["previous_run_loss"] = previous_log["loss"]
++                result["previous_run_abs_difference"] = abs(previous_log["loss"] - logs["loss"])
++            self.audit_steps.append(result)
++            self.audit_pending.clear()
++            if self.is_world_process_zero():
++                output = Path(self.args.output_dir)
++                output.mkdir(parents=True, exist_ok=True)
++                (output / "loss_audit.json").write_text(json.dumps(self.audit_steps, indent=2) + "\n")
++                print(
++                    "LOSS_AUDIT_STEP_PASSED",
++                    json.dumps({k: v for k, v in result.items() if k != "samples"}),
++                    flush=True,
++                )
++        return super().log(logs, start_time)
++
++    def save_model(self, *args, **kwargs):
++        # This audit verifies losses; avoid writing another full 4B checkpoint.
++        assert len(self.audit_steps) == 3 and not self.audit_pending
++        if self.is_world_process_zero():
++            print("LOSS_AUDIT_ALL_PASSED: 3 steps, 24 examples, 4 ranks, GAS=2", flush=True)
++
++
++if __name__ == "__main__":
++    workflow.CustomSeq2SeqTrainer = AuditedTrainer
++    run_exp()

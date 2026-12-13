@@ -1,0 +1,12 @@
+# Notebook-style notes: why the two environments differ
+# -----------------------------------------------------
+# requirements.txt in this repository intentionally installs nothing: the two
+# stages need incompatible torch builds, and only stage 2 needs vLLM. Use the
+# per-stage files:
+#
+#   stage 1 (SFT, LLaMA-Factory):  pip install -r requirements/sft.txt
+#   stage 2 (GRPO, verl):          pip install -r requirements/rl.txt
+#
+# Each stage also installs its framework in editable mode:
+#   cd llamafactory && pip install -e .
+#   cd verl         && pip install -e .

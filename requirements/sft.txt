@@ -1,0 +1,42 @@
+# Stage 1 — SFT environment (LLaMA-Factory).
+#
+# These are the versions our stage-1 runs used on 4x NVIDIA GPUs (CUDA 12.x,
+# Python 3.12). LLaMA-Factory's own pyproject.toml stays authoritative; this
+# file pins the combination that is known to work with the teaching-forcing
+# loss. Install the framework first:
+#
+#   cd llamafactory && pip install -e .
+#   pip install -r ../requirements/sft.txt
+
+torch==2.9.1
+torchvision==0.24.1
+torchaudio==2.9.1
+transformers==4.57.1
+tokenizers>=0.22.0
+accelerate==1.11.0
+datasets==4.0.0
+peft==0.17.1
+trl==0.9.6
+torchdata==0.11.0
+deepspeed==0.16.0
+numpy==1.26.4
+einops
+safetensors
+sentencepiece
+tiktoken
+av>=10.0.0,<=16.0.0
+pyyaml
+protobuf
+omegaconf
+pydantic
+packaging
+scipy
+pandas
+fire
+tyro<0.9.0
+matplotlib>=3.7.0
+
+# Optional accelerators (commented out: install the wheel matching your CUDA
+# and torch build, these are not portable):
+# flash-attn==2.8.2
+# liger-kernel==0.6.2

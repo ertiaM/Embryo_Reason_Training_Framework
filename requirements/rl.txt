@@ -1,0 +1,41 @@
+# Stage 2 — GRPO environment (verl).
+#
+# These are the versions our stage-2 runs used (Python 3.11, CUDA 12.x).
+# verl's own requirements.txt / pyproject.toml stay authoritative. Install the
+# framework first:
+#
+#   cd verl && pip install -e .
+#   pip install -r ../requirements/rl.txt
+#
+# The Qwen3-VL rollout path in this tree is exercised with vLLM 0.8.5.post1.
+
+torch==2.6.0
+transformers==4.57.1
+tokenizers>=0.22.0
+accelerate==1.10.1
+datasets==4.0.0
+peft==0.17.1
+torchdata==0.11.0
+tensordict==0.13.0
+numpy==1.26.4
+ray[default]==2.47.1
+vllm==0.8.5.post1
+liger-kernel==0.6.2
+hydra-core
+codetiming
+dill
+pandas
+pyarrow>=19.0.0
+pybind11
+pylatexenc
+wandb
+tensorboard
+packaging>=20.0
+uvicorn
+fastapi
+latex2sympy2_extended
+math_verify
+
+# Optional: needs a wheel built against your CUDA/torch pair. The Qwen3-VL
+# path was validated with 2.8.3 (cxx11abiFALSE, cp311/cu12).
+# flash-attn==2.8.3

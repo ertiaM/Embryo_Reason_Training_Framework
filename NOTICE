@@ -1,0 +1,36 @@
+EmbryoReason training workspace
+Copyright 2026 the EmbryoReason authors
+
+This product includes two vendored upstream projects, each redistributed
+unmodified except for the local modifications documented in README.md and
+patches/:
+
+1. LLaMA-Factory
+   https://github.com/hiyouga/LLaMA-Factory
+   commit cabe59a343c89e343dd731798ea21f6fdf9989ca (2026-06-10)
+   Copyright 2024 the LlamaFactory team.
+   Licensed under the Apache License, Version 2.0.
+
+2. verl
+   https://github.com/volcengine/verl
+   commit 638b8ff84f279e054982f1f4633a546f3c6ced68 (2026-07-20)
+   Copyright 2024 Bytedance Ltd. and/or its affiliates.
+   Licensed under the Apache License, Version 2.0.
+
+Local modifications:
+
+  LLaMA-Factory — teacher-forcing SFT loss (span-normalised thinking CE plus
+  answer CE), the optional answer-weighted token-mean CE, argument validation
+  for both, a Qwen3-VL multi-video metadata index fix, a CPU-only loss test and
+  an audit script. See patches/llamafactory-teaching-forcing.patch.
+
+  verl — a Qwen3-VL multi-segment video placeholder merge in the rollout path,
+  and a rule-based reasoning-protocol reward module under
+  verl/utils/reward_score/. See patches/verl-qwen3vl-video-placeholders.patch.
+
+The example configuration, demo dataset and launcher shipped with this
+repository are our own work, under the Apache License, Version 2.0.
+
+Note: verl declares one git submodule upstream, `recipe/` (verl-recipe). It is
+not vendored here; `verl/.gitmodules` is kept as upstream shipped it, and the
+directory is empty until someone runs `git submodule update --init`.
