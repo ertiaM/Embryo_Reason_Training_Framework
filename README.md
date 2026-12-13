@@ -1,4 +1,4 @@
-# EmbryoReason — Training Workspace
+# EmbryoReason — Training Framework
 
 **English** · [中文](README.zh.md)
 
@@ -179,6 +179,11 @@ embryo-reason-training/
 ```
 
 ## Requirements
+
+```bash
+git clone https://github.com/ertiaM/Embryo_Reason_Training_Framework.git
+cd Embryo_Reason_Training_Framework
+```
 
 The two stages need **separate environments** — they disagree on `torch` and only stage 2 needs
 vLLM. [`requirements/sft.txt`](requirements/sft.txt) and [`requirements/rl.txt`](requirements/rl.txt)

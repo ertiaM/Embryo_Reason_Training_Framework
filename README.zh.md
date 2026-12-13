@@ -1,4 +1,4 @@
-# EmbryoReason —— 训练工作区
+# EmbryoReason —— 训练框架
 
 [English](README.md) · **中文**
 
@@ -160,6 +160,11 @@ embryo-reason-training/
 ```
 
 ## 环境要求
+
+```bash
+git clone https://github.com/ertiaM/Embryo_Reason_Training_Framework.git
+cd Embryo_Reason_Training_Framework
+```
 
 两个阶段需要**各自独立的环境**：它们对 `torch` 的版本要求不同，而且只有阶段二需要 vLLM。
 [`requirements/sft.txt`](requirements/sft.txt) 和 [`requirements/rl.txt`](requirements/rl.txt) 记录了我们的运行
