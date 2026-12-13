@@ -1,5 +1,7 @@
 # EmbryoReason — Training Workspace
 
+**English** · [中文](README.zh.md)
+
 Two-stage training stack for **embryo time-lapse video reasoning**: an embryo culture video in, a
 chained-of-thought verdict (`阳性` / `阴性`) out.
 
