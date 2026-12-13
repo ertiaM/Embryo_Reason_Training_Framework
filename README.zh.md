@@ -24,8 +24,8 @@
 
 | 组件 | 上游 | 固定 commit | 用途 |
 |---|---|---|---|
-| [`llamafactory/`](llamafactory/) | [hiyouga/LLaMA-Factory](https://github.com/hiyouga/LLaMA-Factory) | [`cabe59a3`](https://github.com/hiyouga/LLaMA-Factory/commit/cabe59a343c89e343dd731798ea21f6fdf9989ca)（2026-06-10） | 阶段一 SFT |
-| [`verl/`](verl/) | [volcengine/verl](https://github.com/volcengine/verl) | [`638b8ff8`](https://github.com/volcengine/verl/commit/638b8ff84f279e054982f1f4633a546f3c6ced68)（2026-07-20） | 阶段二 GRPO |
+| [`SFT-main/`](SFT-main/) | [hiyouga/LLaMA-Factory](https://github.com/hiyouga/LLaMA-Factory) | [`cabe59a3`](https://github.com/hiyouga/LLaMA-Factory/commit/cabe59a343c89e343dd731798ea21f6fdf9989ca)（2026-06-10） | 阶段一 SFT |
+| [`GRPO-main/`](GRPO-main/) | [volcengine/verl](https://github.com/volcengine/verl) | [`638b8ff8`](https://github.com/volcengine/verl/commit/638b8ff84f279e054982f1f4633a546f3c6ced68)（2026-07-20） | 阶段二 GRPO |
 
 两个上游都是 Apache-2.0，各自的 `LICENSE` 保留在子目录里，内置声明见 [`NOTICE`](NOTICE)。
 
@@ -81,14 +81,14 @@ loss   = (1/B) Σ_i loss_i
 
 **e) 测试与工具**
 
-- [`tests/train/test_teaching_forcing.py`](llamafactory/tests/train/test_teaching_forcing.py)：纯 CPU，
+- [`tests/train/test_teaching_forcing.py`](SFT-main/tests/train/test_teaching_forcing.py)：纯 CPU，
   与手写的逐段 CE 参考实现（含梯度）在 `w ∈ {0, 0.5, 1, 3, 100}` 上对比；还覆盖不同长度样本的等权、
   左侧 padding、以及缺标签/重复标签/截断样本必须报错。
-- [`scripts/audit_teaching_forcing_loss.py`](llamafactory/scripts/audit_teaching_forcing_loss.py)：
+- [`scripts/audit_teaching_forcing_loss.py`](SFT-main/scripts/audit_teaching_forcing_loss.py)：
   用 torchrun 换入被审计的 Trainer，核对真实 logits、反向缩放和分布式归约后的 loss 与单进程值一致。
 
 用法就是在任意 SFT YAML 里加两行，见
-[`llamafactory/examples/train_full/embryo_reason_qwen3vl_teaching_forcing.yaml`](llamafactory/examples/train_full/embryo_reason_qwen3vl_teaching_forcing.yaml)。
+[`SFT-main/examples/train_full/embryo_reason_qwen3vl_teaching_forcing.yaml`](SFT-main/examples/train_full/embryo_reason_qwen3vl_teaching_forcing.yaml)。
 
 ### 2. verl —— 让 Qwen3-VL 的视频占位符能活着进 vLLM
 
@@ -104,7 +104,7 @@ vLLM 期望每行 `video_grid_thw` 恰好对应一个 `<|vision_start|><|video_p
 重新展开。把多段布局直接喂进去，vLLM 只替换第一段，占位符数量与 grid 不再匹配，`get_rope_index` 会走出
 `video_grid_thw` 的边界（`IndexError`）——于是每个多段视频都会让 GRPO rollout 直接崩掉。
 
-`verl/workers/rollout/utils.py` 里新增的 `_merge_qwen3vl_video_segments()` 会把每个视频的整组段（段之间只
+`GRPO-main/verl/workers/rollout/utils.py` 里新增的 `_merge_qwen3vl_video_segments()` 会把每个视频的整组段（段之间只
 隔着时间戳文本 token）合并回一个 `<VS><VP><VE>`；`qwen2_5_vl_dedup_image_tokens` 只在检测到 Qwen3-VL
 processor 时调用它，Qwen2/2.5 的行为不变。
 
@@ -115,7 +115,7 @@ processor 时调用它，Qwen2/2.5 的行为不变。
 
 ### 3. verl —— 推理协议的规则奖励
 
-*文件：[`verl/verl/utils/reward_score/embryo_reason_fet.py`](verl/verl/utils/reward_score/embryo_reason_fet.py)*
+*文件：[`GRPO-main/verl/utils/reward_score/embryo_reason_fet.py`](GRPO-main/verl/utils/reward_score/embryo_reason_fet.py)*
 
 verl 的 `reward.custom_reward_function` 钩子要求模块暴露 `compute_score`。我们的实现不只判答案，也判推理协议：
 
@@ -138,7 +138,7 @@ verl 的 `reward.custom_reward_function` 钩子要求模块暴露 `compute_score
 关闭；`REWARD_LOG_MAX_CHARS` 控制存储输出的截断长度。写日志失败一律吞掉，绝不影响训练。该模块可直接
 `python` 运行，自带打分用例表。
 
-接入方式（见 [`verl/examples/grpo_trainer/run_qwen3vl_embryo_reason.sh`](verl/examples/grpo_trainer/run_qwen3vl_embryo_reason.sh)）：
+接入方式（见 [`GRPO-main/examples/grpo_trainer/run_qwen3vl_embryo_reason.sh`](GRPO-main/examples/grpo_trainer/run_qwen3vl_embryo_reason.sh)）：
 
 ```bash
 reward.custom_reward_function.path=verl/utils/reward_score/embryo_reason_fet.py
@@ -151,8 +151,8 @@ reward.custom_reward_function.name=compute_score
 
 ```
 embryo-reason-training/
-├── llamafactory/      内置 LLaMA-Factory @ cabe59a3（+ 我们的 SFT 改动）
-├── verl/              内置 verl         @ 638b8ff8（+ rollout / reward 改动）
+├── SFT-main/          内置 LLaMA-Factory @ cabe59a3（+ 我们的 SFT 改动）
+├── GRPO-main/         内置 verl         @ 638b8ff8（+ rollout / reward 改动）
 ├── patches/           每处本地改动的 unified diff，以及重新生成的方法
 ├── requirements/      sft.txt（阶段一）、rl.txt（阶段二），两者不共用同一环境
 ├── NOTICE
@@ -168,13 +168,13 @@ embryo-reason-training/
 ```bash
 # 阶段一
 conda create -n embryo-sft python=3.12 -y && conda activate embryo-sft
-cd llamafactory
+cd SFT-main
 pip install -e .
 pip install -r requirements/metrics.txt -r requirements/deepspeed.txt
 
 # 阶段二
 conda create -n embryo-rl python=3.11 -y && conda activate embryo-rl
-cd verl
+cd GRPO-main
 pip install -e .
 pip install -r requirements.txt
 pip install vllm==0.8.5.post1
@@ -182,7 +182,7 @@ pip install vllm==0.8.5.post1
 
 ## 数据
 
-**阶段一**读在 `llamafactory/data/dataset_info.json` 注册的 ShareGPT JSON：
+**阶段一**读在 `SFT-main/data/dataset_info.json` 注册的 ShareGPT JSON：
 
 ```json
 [{"messages": [
@@ -208,7 +208,7 @@ pip install vllm==0.8.5.post1
 ## 阶段一 —— SFT
 
 ```bash
-cd llamafactory
+cd SFT-main
 llamafactory-cli train examples/train_full/embryo_reason_qwen3vl_teaching_forcing.yaml
 ```
 
@@ -219,7 +219,7 @@ llamafactory-cli train examples/train_full/embryo_reason_qwen3vl_teaching_forcin
 ## 阶段二 —— GRPO
 
 ```bash
-cd verl
+cd GRPO-main
 MODEL_PATH=/path/to/stage1/ckpt \
 DATA_DIR=/path/to/parquet \
 N_GPUS_PER_NODE=4 \
@@ -234,11 +234,11 @@ bash examples/grpo_trainer/run_qwen3vl_embryo_reason.sh
 
 ```bash
 # 阶段一 loss，纯 CPU，不需要 checkpoint，也不需要解码视频
-cd llamafactory
+cd SFT-main
 WANDB_DISABLED=true pytest -vv --import-mode=importlib tests/train/test_teaching_forcing.py
 
 # 奖励打分用例表
-python verl/verl/utils/reward_score/embryo_reason_fet.py
+python GRPO-main/verl/utils/reward_score/embryo_reason_fet.py
 ```
 
 ## 把改动用到别处

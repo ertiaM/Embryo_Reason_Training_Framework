@@ -8,5 +8,5 @@
 #   stage 2 (GRPO, verl):          pip install -r requirements/rl.txt
 #
 # Each stage also installs its framework in editable mode:
-#   cd llamafactory && pip install -e .
-#   cd verl         && pip install -e .
+#   cd SFT-main && pip install -e .
+#   cd GRPO-main && pip install -e .

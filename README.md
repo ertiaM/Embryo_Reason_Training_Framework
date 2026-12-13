@@ -25,8 +25,8 @@ applies our training modifications in-tree, and ships every change as a reviewab
 
 | Component | Upstream | Pinned commit | Role |
 |---|---|---|---|
-| [`llamafactory/`](llamafactory/) | [hiyouga/LLaMA-Factory](https://github.com/hiyouga/LLaMA-Factory) | [`cabe59a3`](https://github.com/hiyouga/LLaMA-Factory/commit/cabe59a343c89e343dd731798ea21f6fdf9989ca) (2026-06-10) | Stage 1 SFT |
-| [`verl/`](verl/) | [volcengine/verl](https://github.com/volcengine/verl) | [`638b8ff8`](https://github.com/volcengine/verl/commit/638b8ff84f279e054982f1f4633a546f3c6ced68) (2026-07-20) | Stage 2 GRPO |
+| [`SFT-main/`](SFT-main/) | [hiyouga/LLaMA-Factory](https://github.com/hiyouga/LLaMA-Factory) | [`cabe59a3`](https://github.com/hiyouga/LLaMA-Factory/commit/cabe59a343c89e343dd731798ea21f6fdf9989ca) (2026-06-10) | Stage 1 SFT |
+| [`GRPO-main/`](GRPO-main/) | [volcengine/verl](https://github.com/volcengine/verl) | [`638b8ff8`](https://github.com/volcengine/verl/commit/638b8ff84f279e054982f1f4633a546f3c6ced68) (2026-07-20) | Stage 2 GRPO |
 
 Both upstreams are Apache-2.0. Their `LICENSE` files are kept inside each subtree; see
 [`NOTICE`](NOTICE) for the vendoring statement.
@@ -92,16 +92,16 @@ video counter, inside the loop.
 
 **e) Tests and tooling**
 
-- [`tests/train/test_teaching_forcing.py`](llamafactory/tests/train/test_teaching_forcing.py) — CPU-only;
+- [`tests/train/test_teaching_forcing.py`](SFT-main/tests/train/test_teaching_forcing.py) — CPU-only;
   checks the loss against an explicitly written per-span CE reference (including gradients) for
   `w ∈ {0, 0.5, 1, 3, 100}`, example-level weighting for unequal lengths, left padding, and rejection
   of missing / duplicated / truncated spans.
-- [`scripts/audit_teaching_forcing_loss.py`](llamafactory/scripts/audit_teaching_forcing_loss.py) —
+- [`scripts/audit_teaching_forcing_loss.py`](SFT-main/scripts/audit_teaching_forcing_loss.py) —
   torchrun wrapper that swaps in an audited trainer to check real logits, backward scaling and the
   distributed-reduced loss against the single-process value.
 
 Usage is a two-line change to any SFT YAML; see
-[`llamafactory/examples/train_full/embryo_reason_qwen3vl_teaching_forcing.yaml`](llamafactory/examples/train_full/embryo_reason_qwen3vl_teaching_forcing.yaml).
+[`SFT-main/examples/train_full/embryo_reason_qwen3vl_teaching_forcing.yaml`](SFT-main/examples/train_full/embryo_reason_qwen3vl_teaching_forcing.yaml).
 
 ### 2. verl — Qwen3-VL video placeholders survive vLLM
 
@@ -118,7 +118,7 @@ and re-expands the timestamps itself. Handed the multi-segment layout it replace
 segment, so the placeholder count no longer matches the grid and `get_rope_index` walks off the end
 of `video_grid_thw` (`IndexError`) — GRPO rollout dies on every multi-segment video.
 
-`_merge_qwen3vl_video_segments()` in `verl/workers/rollout/utils.py` collapses each video's whole
+`_merge_qwen3vl_video_segments()` in `GRPO-main/verl/workers/rollout/utils.py` collapses each video's whole
 segment group (segments joined only by timestamp text) back into a single `<VS><VP><VE>`, and
 `qwen2_5_vl_dedup_image_tokens` calls it only for Qwen3-VL processors, leaving Qwen2/2.5 behaviour
 untouched.
@@ -131,7 +131,7 @@ gap rule. Image segments are never touched.
 
 ### 3. verl — custom reward for the reasoning protocol
 
-*File: [`verl/verl/utils/reward_score/embryo_reason_fet.py`](verl/verl/utils/reward_score/embryo_reason_fet.py)*
+*File: [`GRPO-main/verl/utils/reward_score/embryo_reason_fet.py`](GRPO-main/verl/utils/reward_score/embryo_reason_fet.py)*
 
 verl's `reward.custom_reward_function` hook expects a module exposing `compute_score`. Ours scores
 the reasoning protocol itself, not just the label:
@@ -157,7 +157,7 @@ scoring never interleaves. `REWARD_LOG=0` disables it; `REWARD_LOG_MAX_CHARS` tr
 response. Logging failures are swallowed and never affect training. The module is runnable as a
 script to check its own scoring table.
 
-Wiring it up (see [`verl/examples/grpo_trainer/run_qwen3vl_embryo_reason.sh`](verl/examples/grpo_trainer/run_qwen3vl_embryo_reason.sh)):
+Wiring it up (see [`GRPO-main/examples/grpo_trainer/run_qwen3vl_embryo_reason.sh`](GRPO-main/examples/grpo_trainer/run_qwen3vl_embryo_reason.sh)):
 
 ```bash
 reward.custom_reward_function.path=verl/utils/reward_score/embryo_reason_fet.py
@@ -170,8 +170,8 @@ reward.custom_reward_function.name=compute_score
 
 ```
 embryo-reason-training/
-├── llamafactory/      vendored LLaMA-Factory @ cabe59a3 (+ our SFT changes)
-├── verl/              vendored verl         @ 638b8ff8 (+ our rollout/reward changes)
+├── SFT-main/          vendored LLaMA-Factory @ cabe59a3 (+ our SFT changes)
+├── GRPO-main/         vendored verl         @ 638b8ff8 (+ our rollout/reward changes)
 ├── patches/           unified diffs of every local change, plus how to regenerate them
 ├── requirements/      sft.txt (stage 1) and rl.txt (stage 2); the two do not share an env
 ├── NOTICE
@@ -187,14 +187,14 @@ record the versions our runs used; each framework's own dependency spec stays au
 ```bash
 # stage 1
 conda create -n embryo-sft python=3.12 -y && conda activate embryo-sft
-cd llamafactory
+cd SFT-main
 pip install -e .
 pip install -r requirements/metrics.txt -r requirements/deepspeed.txt
 # flash-attn / liger-kernel are optional accelerators; see requirements/*.txt
 
 # stage 2
 conda create -n embryo-rl python=3.11 -y && conda activate embryo-rl
-cd verl
+cd GRPO-main
 pip install -e .
 pip install -r requirements.txt
 pip install vllm==0.8.5.post1
@@ -202,7 +202,7 @@ pip install vllm==0.8.5.post1
 
 ## Data
 
-**Stage 1** takes ShareGPT JSON registered in `llamafactory/data/dataset_info.json`:
+**Stage 1** takes ShareGPT JSON registered in `SFT-main/data/dataset_info.json`:
 
 ```json
 [{"messages": [
@@ -229,7 +229,7 @@ clinical data.
 ## Stage 1 — SFT
 
 ```bash
-cd llamafactory
+cd SFT-main
 llamafactory-cli train examples/train_full/embryo_reason_qwen3vl_teaching_forcing.yaml
 ```
 
@@ -241,7 +241,7 @@ normalized, the old token-count-style values (e.g. `100`) are far too large here
 ## Stage 2 — GRPO
 
 ```bash
-cd verl
+cd GRPO-main
 MODEL_PATH=/path/to/stage1/ckpt \
 DATA_DIR=/path/to/parquet \
 N_GPUS_PER_NODE=4 \
@@ -257,11 +257,11 @@ must keep reasoning non-empty; export it only for no-CoT models.
 
 ```bash
 # stage 1 loss, CPU only, no checkpoint or video decode needed
-cd llamafactory
+cd SFT-main
 WANDB_DISABLED=true pytest -vv --import-mode=importlib tests/train/test_teaching_forcing.py
 
 # reward scoring table
-python verl/verl/utils/reward_score/embryo_reason_fet.py
+python GRPO-main/verl/utils/reward_score/embryo_reason_fet.py
 ```
 
 ## Applying the changes elsewhere

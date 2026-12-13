@@ -4,7 +4,7 @@
 # verl's own requirements.txt / pyproject.toml stay authoritative. Install the
 # framework first:
 #
-#   cd verl && pip install -e .
+#   cd GRPO-main && pip install -e .
 #   pip install -r ../requirements/rl.txt
 #
 # The Qwen3-VL rollout path in this tree is exercised with vLLM 0.8.5.post1.

@@ -1,5 +1,5 @@
 ### EmbryoReason stage 1 — teaching-forcing SFT on Qwen3-VL.
-### Run from the llamafactory/ directory:
+### Run from the SFT-main/ directory:
 ###   llamafactory-cli train examples/train_full/embryo_reason_qwen3vl_teaching_forcing.yaml
 ###
 ### The dataset below is a 2-row synthetic demo registered in data/dataset_info.json.

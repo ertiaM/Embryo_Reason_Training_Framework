@@ -13,14 +13,14 @@
 
 Not in the patches, because they are additive files rather than edits:
 
-- `verl/verl/utils/reward_score/embryo_reason_fet.py` — the custom reward module.
+- `GRPO-main/verl/utils/reward_score/embryo_reason_fet.py` — the custom reward module.
   It is a new file; review it in place.
-- `llamafactory/data/dataset_info.json` — one appended entry, `embryo_reason_sft_demo`,
+- `SFT-main/data/dataset_info.json` — one appended entry, `embryo_reason_sft_demo`,
   pointing at `data/embryo_reason_sft_demo.json` (synthetic, two rows).
-- `llamafactory/examples/train_full/embryo_reason_qwen3vl_teaching_forcing.yaml`
-  and `verl/examples/grpo_trainer/run_qwen3vl_embryo_reason.sh` — runnable examples
+- `SFT-main/examples/train_full/embryo_reason_qwen3vl_teaching_forcing.yaml`
+  and `GRPO-main/examples/grpo_trainer/run_qwen3vl_embryo_reason.sh` — runnable examples
   with no machine-specific paths.
-- `verl/verl/utils/reward_score/embryo_reason_fet.py` default log directory was moved
+- `GRPO-main/verl/utils/reward_score/embryo_reason_fet.py` default log directory was moved
   from the package directory to `./logs/reward` so training never writes into
   site-packages. The scoring behaviour is unchanged.
 

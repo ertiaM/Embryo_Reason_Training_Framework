@@ -26,11 +26,11 @@ Local modifications:
 
   verl — a Qwen3-VL multi-segment video placeholder merge in the rollout path,
   and a rule-based reasoning-protocol reward module under
-  verl/utils/reward_score/. See patches/verl-qwen3vl-video-placeholders.patch.
+  GRPO-main/verl/utils/reward_score/. See patches/verl-qwen3vl-video-placeholders.patch.
 
 The example configuration, demo dataset and launcher shipped with this
 repository are our own work, under the Apache License, Version 2.0.
 
 Note: verl declares one git submodule upstream, `recipe/` (verl-recipe). It is
-not vendored here; `verl/.gitmodules` is kept as upstream shipped it, and the
+not vendored here; `GRPO-main/.gitmodules` is kept as upstream shipped it, and the
 directory is empty until someone runs `git submodule update --init`.
